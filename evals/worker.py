@@ -26,6 +26,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import run as evalrun  # 같은 폴더 (고정 결과 판정 is_frozen · current_path)
+
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("ESPORTS_ROOT", HERE.parent.parent))  # esports 세 레포가 있는 폴더
 REPOS = ("video-analyzer", "video-api", "video-ui")
@@ -106,7 +108,12 @@ def run_job(api: str, job: dict) -> None:
     error = ""
     try:
         if kind == "eval":
-            error = run_eval(api, job, HERE / "results" / f"{job['batch']}.jsonl", job.get("case_ids") or [], job["skills"])
+            out = HERE / "results" / f"{job['batch']}.jsonl"
+            if evalrun.is_frozen(out):  # api 가 이미 막는다. 다른 파일에 몰래 쓰면 화면은 job batch 이름으로 찾아 안 보인다
+                error = f"{job['batch']} 는 고정 결과라 새 실행을 붙이지 않습니다 ({evalrun.current_path(job['model']).stem} 로 요청하세요)"
+                report(api, job, done=0, total=0, status="failed", error=error)
+            else:
+                error = run_eval(api, job, out, job.get("case_ids") or [], job["skills"])
         elif kind == "apply_line":
             add_route_line(p["repo"], p["line"])
             out = HERE / "results" / f"recheck-{job['model']}.jsonl"
