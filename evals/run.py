@@ -204,6 +204,18 @@ def rejudge(rows: list[dict], cases: list[dict]) -> list[dict]:
     return out
 
 
+def stale_note(rows: list[dict], cases: list[dict]) -> str | None:
+    """실행 당시 판정으로 집계할 때, 그 뒤 화면에서 뺀 요청 · 정답을 바꾼 요청이 섞였으면 알리는 한 줄 (판정은 그대로 둔다)."""
+    by_id = {c["id"]: c for c in cases}
+    ids = {r["id"] for r in rows if not r.get("error")}
+    removed = sum(1 for i in ids if i not in by_id)
+    changed = len({r["id"] for r in rows if not r.get("error") and r["id"] in by_id and by_id[r["id"]]["expect"] != r["expect"]})
+    if not removed and not changed:
+        return None
+    return (f"참고: 뺀 요청 {removed}개 · 정답이 바뀐 요청 {changed}개가 실행 당시 판정으로 섞여 있습니다. "
+            "지금 정답으로 보려면 --report <파일> --rejudge")
+
+
 def report(rows: list[dict]) -> str:
     """실행 기록을 스킬별 정밀도·재현율과 누락·오선택 목록으로 정리한다."""
     rows = [r for r in rows if not r.get("error")]
@@ -216,9 +228,11 @@ def report(rows: list[dict]) -> str:
     lines.append(f"실행 {len(rows)}번 · 정확 {total['correct']} · 누락 {total['miss']} · 오선택 {total['wrong']}"
                  f" · 정확도 {total['correct'] / len(rows):.0%}")
     lines.append("")
-    lines.append(f"{'스킬':<28}{'정밀도':>8}{'재현율':>8}{'골라야 함':>10}{'고름':>6}")
+    # 한글 머리말은 글자 폭이 두 칸이라 숫자 칸(10 · 10 · 12 · 8)보다 그만큼 좁게 채운다
+    lines.append(f"{'스킬':<26}{'정밀도':>7}{'재현율':>7}{'골라야 함':>8}{'고름':>6}")
     for skill in skills:
-        should = [r for r in rows if r["skill"] == skill and r["kind"] == "should"]  # 그 스킬 요청 파일의 '써야 함' 요청
+        # 그 스킬 요청 파일에서 정답이 그 스킬인 실행 (화면 video-api skills/stats.py 와 같은 기준: 정답을 다른 스킬로 바꾼 요청은 안 셈)
+        should = [r for r in rows if r["skill"] == skill and r["expect"] == skill]
         picked = [r for r in rows if r["got"] == skill]
         hit = sum(1 for r in should if r["got"] == skill)
         # 정밀도는 고른 것 중 맞은 것: 다른 스킬 파일의 요청이라도 정답이 이 스킬이면 맞게 고른 것 (12-04 코드 리뷰)
@@ -271,7 +285,7 @@ def main():
                         help="video-api 주소 (예: http://localhost:8002). 주면 실행 기록을 보낸다")
     parser.add_argument("--resume", type=Path, help="이 결과 파일에서 실패했거나 안 돈 실행만 이어서 돌린다")
     parser.add_argument("--force", action="store_true",
-                        help="고정 결과 파일(baseline-*, after-*)에도 --resume 으로 덧붙인다 (보통은 쓰지 않는다)")
+                        help="고정 결과 파일(baseline-*, after-*)에도 --resume · --out 으로 덧붙인다 (보통은 쓰지 않는다)")
     parser.add_argument("--rejudge", action="store_true",
                         help="--report 를 지금 테스트 요청의 정답으로 다시 판정해 집계한다 (기본은 실행 당시 판정)")
     parser.add_argument("--replace", action="store_true",
@@ -284,13 +298,18 @@ def main():
             failed = post_rows(args.post, args.report.stem, rows)
             print(f"api 전송 실패: {failed}" if failed else f"api 로 {len(rows)}줄 보냄 (묶음 {args.report.stem})",
                   file=sys.stderr)
+        all_cases = load_cases(args.cases, None, None)
+        note = None if args.rejudge else stale_note(rows, all_cases)
         if args.rejudge:
-            rows = rejudge(rows, load_cases(args.cases, None, None))
+            rows = rejudge(rows, all_cases)
         print(report(rows))
+        if note:
+            print("\n" + note)
         return
 
-    if args.resume and is_frozen(args.resume) and not args.force:
-        sys.exit(f"{args.resume.name} 는 고정 결과입니다. 새 실행은 {current_path(args.model)} 처럼 다른 파일에 쓰세요 "
+    target = args.resume or args.out  # --out 도 이미 있는 파일이면 덧붙여 쓴다
+    if target and is_frozen(target) and not args.force:
+        sys.exit(f"{target.name} 는 고정 결과입니다. 새 실행은 {current_path(args.model)} 처럼 다른 파일에 쓰세요 "
                  "(정말 덧붙이려면 --force)")
 
     cases = load_cases(args.cases, args.skill, args.split)
@@ -354,6 +373,9 @@ def main():
     if errors:
         print(f"\n실행 실패 {len(errors)}번은 집계에서 뺐습니다: {Counter(r['error'] for r in errors)}")
     print(report(rows))
+    note = stale_note(rows, load_cases(args.cases, None, None))  # --resume 으로 이어 쓴 옛 실행
+    if note:
+        print("\n" + note)
 
 
 if __name__ == "__main__":

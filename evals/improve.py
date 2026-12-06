@@ -87,6 +87,15 @@ def load_rows(path: Path) -> list[dict]:
     return evalrun.rejudge(rows, evalrun.load_cases(HERE / "cases", None, None))
 
 
+def baseline_rows(path: Path, model: str) -> list[dict]:
+    """기준 결과 실행 기록. 고정 결과(baseline-*, after-*)면 빠진 실행을 채운 current-<모델>.jsonl 도 합친다 (같은 실행은 고정 쪽)."""
+    rows = load_rows(path)
+    if evalrun.is_frozen(path):
+        seen = {(r["id"], r["run"]) for r in rows}
+        rows += [r for r in load_rows(evalrun.current_path(model)) if (r["id"], r["run"]) not in seen]
+    return rows
+
+
 def ensure_runs(cases: list[dict], repeat: int, path: Path, plugin_dir: Path, args) -> list[dict]:
     """cases 를 요청마다 repeat 번까지 채워 돌리고(이미 있는 실행은 건너뜀) 그 실행 기록을 돌려준다.
 
@@ -96,12 +105,9 @@ def ensure_runs(cases: list[dict], repeat: int, path: Path, plugin_dir: Path, ar
     Raises:
         LimitHit: 사용 한도에 걸림. 그때까지의 기록은 쓰는 파일에 남는다.
     """
-    rows = load_rows(path)
+    rows = baseline_rows(path, args.model)
     if evalrun.is_frozen(path):
-        extra = evalrun.current_path(args.model)
-        seen = {(r["id"], r["run"]) for r in rows}
-        rows += [r for r in load_rows(extra) if (r["id"], r["run"]) not in seen]
-        path = extra
+        path = evalrun.current_path(args.model)
     done = {(r["id"], r["run"]) for r in rows}
     jobs = [(c, n) for n in range(1, repeat + 1) for c in cases if (c["id"], n) not in done]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -297,7 +303,7 @@ def improve(args) -> dict | None:
 
     if args.propose_only:  # 평가를 돌리지 않고 지금 있는 기준 결과만 쓴다
         ids = {c["id"] for c in mine}
-        base_rows, base_others = [r for r in load_rows(args.baseline) if r["id"] in ids], []
+        base_rows, base_others = [r for r in baseline_rows(args.baseline, args.model) if r["id"] in ids], []
     else:
         print(f"[기준] 지금 설명으로 빠진 실행을 채웁니다 ({args.baseline.name})", file=sys.stderr)
         base_rows = ensure_runs(mine, args.repeat, args.baseline, real, args)
@@ -478,7 +484,7 @@ def dry_run(args) -> None:
         sys.exit(f"테스트 요청이 없습니다: {name}")
     train = [c for c in mine if c["split"] == "train"]
     others = [c for c in cases if c["skill"] != full and c["split"] == "val"]
-    rows = load_rows(args.baseline)
+    rows = baseline_rows(args.baseline, args.model)  # 실제 실행(ensure_runs)과 같은 기록으로 빠진 실행을 센다
     done = {(r["id"], r["run"]) for r in rows}
     missing = sum(1 for c in mine for n in range(1, args.repeat + 1) if (c["id"], n) not in done)
     missing += sum(1 for c in others if (c["id"], 1) not in done)
